@@ -1,0 +1,51 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.x360android.port'
+    compileSdk 35
+    ndkVersion '29.0.14206865'
+
+    defaultConfig {
+        applicationId 'com.wolverine.files'
+        minSdk 29
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+        ndk { abiFilters 'arm64-v8a' }
+        externalNativeBuild {
+            cmake {
+                arguments '-DCMAKE_BUILD_TYPE=Release', '-DANDROID_STL=c++_shared', '-DCMAKE_POLICY_VERSION_MINIMUM=3.5',
+                          "-DREXGLUE_ROOT=${project.findProperty('rexglueRoot') ?: '../../rexglue-sdk'}",
+                          "-DX360_GAME_DIR=${project.findProperty('x360GameDir') ?: '../../generated/default'}",
+                          '-DX360_GAME_SLUG=wolverine',
+                          "-DX360_TPL_DIR=${project.findProperty('x360TplDir') ?: '..'}",
+                          "-DX360_PLUME_CONTRIB=${project.findProperty('x360PlumeContrib') ?: '../../plume/contrib'}"
+                targets 'x360_runtime', 'rexgpu-xenos-vulkan'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake { path 'src/main/cpp/CMakeLists.txt' }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    packaging {
+        jniLibs { useLegacyPackaging true }
+    }
+
+    buildTypes {
+        debug { debuggable true }
+        release {
+            minifyEnabled false
+            signingConfig signingConfigs.debug
+        }
+    }
+}
+

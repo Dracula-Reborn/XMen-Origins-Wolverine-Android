@@ -1,0 +1,25 @@
+# Gradle / Android build artifacts
+.gradle/
+build/
+*/build/
+.cxx/
+*/.cxx/
+local.properties
+*.apk
+*.aab
+*.ap_
+
+# Game data & recompiled outputs (never commit retail Xbox 360 assets)
+data/
+generated/
+*.xex
+nxeart
+WGame/
+rex_shader_cache/
+
+# Backups & editor/OS files
+*.bak
+*.orig
+*.tmp
+.DS_Store
+Thumbs.db
