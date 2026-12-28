@@ -18,10 +18,12 @@ An Android ARM64 Vulkan port of **X-Men Origins: Wolverine (Xbox 360)** built wi
 - **Mobile Lifecycle & Smooth Background Pause**
   - **Clean Minimize / Resume**: Safe Vulkan surface & swapchain detach/reattach on `surfaceDestroyed` / `surfaceCreated` prevents resume crashes.
   - **True Background Pause**: Suspends `CommandProcessor`, GPU VSync, `AAudio` output, and worker thread priority when minimized so the Android phone UI stays responsive.
-- **Weapon-X Minimal Launcher & Custom Touch Controls**
+- **Weapon-X Minimal Launcher, On-Screen Toggle & Universal External Gamepad Support**
   - Minimal single-screen launcher with **PLAY WOLVERINE**, **IMPORT FILES**, **CONTROLS**, FPS preset pills, camera sensitivity (`0.50x–5.00x`, `2.20x` default), and collapsible advanced settings.
+  - **On-Screen Touch Controls Toggle** (`on_screen_controls`) to completely enable/disable the touch overlay & Controls pill from the launcher.
+  - **Universal USB & Bluetooth External Gamepad Support (`UniversalGamepadManager`)**: supports Xbox, PS3/PS4/DualSense, Switch Pro/Joy-Con, 8BitDo, GameSir, Backbone/Kishi, and generic HID pads (`KEYCODE_BUTTON_1..16` + hat + analog/digital trigger fallback with resting-zero guard), radial stick deadzone (`0.08`) & rescaling, multi-controller Player 1 merge, hot-plug disconnect cleanup, **Auto-Hide on Gamepad** (with wake-on-touch), and **Swap A/B & X/Y (Nintendo)** layout toggle.
   - Swipe-to-look touchscreen camera with DPI + delta-time velocity curve and deadzone compensation.
-  - Customizable on-screen layout editor (`ControlsEditorActivity`) with **14 custom Weapon-X vector icons** (`WolverineIcons`), `Text Only` option, custom extra buttons, combo sequencing (`LB+X/Y/B/A`, `LT+RB`, `RT+A`), and stateless live-union input sync.
+  - Customizable on-screen layout editor (`ControlsEditorActivity`) with **14 custom Weapon-X vector icons** (`WolverineIcons`), `Text Only` option, custom extra buttons, combo sequencing (`LB+X/Y/B/A`, `LT+RB`, `RT+A`), and conflict-free merged touch + gamepad input routing.
 - **Scoped-Storage Game File Importer (`GameFileImporter`)**
   - Built-in pure Android SDK importer (`IMPORT FILES`) supporting **Folder**, **`.zip` archive**, or **Individual File(s)** on Android 11–15+ devices where `Android/data` file managers are restricted.
 

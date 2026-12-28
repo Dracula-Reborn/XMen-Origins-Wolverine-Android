@@ -45,6 +45,13 @@ public class LauncherActivity extends Activity {
     private CheckBox cbCache;
     private CheckBox cbSwipeCam;
     private CheckBox cbInvertY;
+    private CheckBox cbOnScreenControls;
+    private CheckBox cbAutoHideTouch;
+    private CheckBox cbSwapAbxy;
+    private TextView gamepadStatusView;
+    private TextView opLblView;
+    private SeekBar opBarView;
+    private UniversalGamepadManager gamepadProbe;
 
     private CheckBox cbDistortion;
     private CheckBox cbMotionBlur;
@@ -255,22 +262,90 @@ public class LauncherActivity extends Activity {
         mainCard.addView(sensBar);
 
         float initOpacity = parseFloat(props.getProperty("controls_opacity", "0.80"), 0.80f);
-        final TextView opLbl = makeLabel(String.format("Controls Opacity: %d%%", Math.round(initOpacity * 100f)), WolverineTheme.ADAMANTIUM);
-        opLbl.setPadding(0, WolverineTheme.dp(this, 8), 0, WolverineTheme.dp(this, 2));
-        mainCard.addView(opLbl);
+        opLblView = makeLabel(String.format("Controls Opacity: %d%%", Math.round(initOpacity * 100f)), WolverineTheme.ADAMANTIUM);
+        opLblView.setPadding(0, WolverineTheme.dp(this, 8), 0, WolverineTheme.dp(this, 2));
+        mainCard.addView(opLblView);
 
-        SeekBar opBar = makeSeekBar(100, Math.max(30, Math.min(100, Math.round(initOpacity * 100f))),
+        opBarView = makeSeekBar(100, Math.max(30, Math.min(100, Math.round(initOpacity * 100f))),
                 WolverineTheme.AMBER_CLAW);
-        opBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        opBarView.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override public void onProgressChanged(SeekBar sb, int p, boolean u) {
                 int clamped = Math.max(30, p);
-                opLbl.setText(String.format("Controls Opacity: %d%%", clamped));
+                opLblView.setText(String.format("Controls Opacity: %d%%", clamped));
                 props.setProperty("controls_opacity", String.format("%.2f", clamped / 100f));
             }
             @Override public void onStartTrackingTouch(SeekBar sb) {}
             @Override public void onStopTrackingTouch(SeekBar sb) {}
         });
-        mainCard.addView(opBar);
+        mainCard.addView(opBarView);
+
+        // === CONTROLLER & UNIVERSAL EXTERNAL GAMEPAD ===
+        View ctrlDiv = new View(this);
+        ctrlDiv.setBackgroundColor(WolverineTheme.STEEL_BORDER);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, Math.max(1, WolverineTheme.dp(this, 1)));
+        divLp.topMargin = WolverineTheme.dp(this, 10);
+        divLp.bottomMargin = WolverineTheme.dp(this, 8);
+        mainCard.addView(ctrlDiv, divLp);
+
+        LinearLayout padHeader = new LinearLayout(this);
+        padHeader.setOrientation(LinearLayout.HORIZONTAL);
+        padHeader.setGravity(Gravity.CENTER_VERTICAL);
+        TextView padHdrLbl = makeLabel("CONTROLLER & GAMEPAD", WolverineTheme.ADAMANTIUM);
+        padHdrLbl.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        padHeader.addView(padHdrLbl);
+
+        gamepadStatusView = new TextView(this);
+        gamepadStatusView.setTextSize(10.5f);
+        gamepadStatusView.setTypeface(Typeface.create("sans-serif-medium", Typeface.BOLD));
+        gamepadStatusView.setTextColor(WolverineTheme.TEXT_MUTED);
+        padHeader.addView(gamepadStatusView);
+        mainCard.addView(padHeader);
+
+        boolean initOnScreen = !"false".equalsIgnoreCase(props.getProperty("on_screen_controls", "true"));
+        boolean initAutoHide = !"false".equalsIgnoreCase(props.getProperty("gamepad_auto_hide_touch", "true"));
+        boolean initSwapAbxy = "true".equalsIgnoreCase(props.getProperty("gamepad_swap_abxy", "false"));
+
+        cbOnScreenControls = makeCheckBox("On-Screen Touch Controls", initOnScreen);
+        cbAutoHideTouch = makeCheckBox("Auto-Hide on Gamepad", initAutoHide);
+        cbAutoHideTouch.setTextSize(12f);
+        cbSwapAbxy = makeCheckBox("Swap A/B & X/Y (Nintendo)", initSwapAbxy);
+        cbSwapAbxy.setTextSize(12f);
+
+        cbOnScreenControls.setOnCheckedChangeListener((b, checked) -> {
+            updateOnScreenDependentUi(checked);
+            props.setProperty("on_screen_controls", checked ? "true" : "false");
+            saveSettings();
+        });
+        cbAutoHideTouch.setOnCheckedChangeListener((b, checked) -> {
+            props.setProperty("gamepad_auto_hide_touch", checked ? "true" : "false");
+            saveSettings();
+        });
+        cbSwapAbxy.setOnCheckedChangeListener((b, checked) -> {
+            props.setProperty("gamepad_swap_abxy", checked ? "true" : "false");
+            saveSettings();
+        });
+        mainCard.addView(cbOnScreenControls);
+
+        LinearLayout padFlagsRow = new LinearLayout(this);
+        padFlagsRow.setOrientation(LinearLayout.HORIZONTAL);
+        cbAutoHideTouch.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        cbSwapAbxy.setLayoutParams(new LinearLayout.LayoutParams(
+                0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        padFlagsRow.addView(cbAutoHideTouch);
+        padFlagsRow.addView(cbSwapAbxy);
+        mainCard.addView(padFlagsRow);
+
+        updateOnScreenDependentUi(initOnScreen);
+
+        gamepadProbe = new UniversalGamepadManager(this, new UniversalGamepadManager.Sink() {
+            @Override public void onState(int buttons, float lt, float rt, float lx, float ly, float rx, float ry) {}
+            @Override public void onGamepadActivity() {}
+            @Override public void onDeviceListChanged(String summaryName, String eventToast) {
+                runOnUiThread(() -> updateGamepadStatus(summaryName));
+            }
+        });
 
         // === COLLAPSIBLE ADVANCED SETTINGS ===
         advToggle = new TextView(this);
@@ -597,7 +672,46 @@ public class LauncherActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (gamepadProbe != null) {
+            gamepadProbe.register();
+            updateGamepadStatus(gamepadProbe.getPrimaryGamepadSummary());
+        }
         refreshStatusAndCache();
+    }
+
+    @Override
+    protected void onPause() {
+        if (gamepadProbe != null) gamepadProbe.unregister();
+        saveSettings();
+        super.onPause();
+    }
+
+    private void updateOnScreenDependentUi(boolean enabled) {
+        if (opBarView != null) {
+            opBarView.setEnabled(enabled);
+            opBarView.setAlpha(enabled ? 1.0f : 0.40f);
+        }
+        if (opLblView != null) {
+            opLblView.setAlpha(enabled ? 1.0f : 0.45f);
+        }
+        if (cbAutoHideTouch != null) {
+            cbAutoHideTouch.setEnabled(enabled);
+            cbAutoHideTouch.setAlpha(enabled ? 1.0f : 0.45f);
+        }
+    }
+
+    private void updateGamepadStatus(String summaryName) {
+        if (gamepadStatusView == null) return;
+        if (summaryName != null && !summaryName.isEmpty()) {
+            String shortName = summaryName.length() > 26
+                    ? summaryName.substring(0, 25) + "…"
+                    : summaryName;
+            gamepadStatusView.setText("● " + shortName);
+            gamepadStatusView.setTextColor(WolverineTheme.EMERALD_READY);
+        } else {
+            gamepadStatusView.setText("USB / BT ready");
+            gamepadStatusView.setTextColor(WolverineTheme.TEXT_MUTED);
+        }
     }
 
     private void refreshStatusAndCache() {
@@ -634,6 +748,15 @@ public class LauncherActivity extends Activity {
         props.setProperty("vulkan_shader_disk_cache", cbCache.isChecked() ? "true" : "false");
         props.setProperty("touch_camera_mode", cbSwipeCam.isChecked() ? "swipe_look" : "virtual_stick");
         props.setProperty("touch_camera_invert_y", cbInvertY.isChecked() ? "true" : "false");
+        if (cbOnScreenControls != null) {
+            props.setProperty("on_screen_controls", cbOnScreenControls.isChecked() ? "true" : "false");
+        }
+        if (cbAutoHideTouch != null) {
+            props.setProperty("gamepad_auto_hide_touch", cbAutoHideTouch.isChecked() ? "true" : "false");
+        }
+        if (cbSwapAbxy != null) {
+            props.setProperty("gamepad_swap_abxy", cbSwapAbxy.isChecked() ? "true" : "false");
+        }
         Ue3ConfigPatcher.GraphicsOptions ue3 = currentUe3Options();
         Ue3ConfigPatcher.writeToProperties(props, ue3);
         saveSettings();

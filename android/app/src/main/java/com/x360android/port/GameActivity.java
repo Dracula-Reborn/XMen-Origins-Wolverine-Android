@@ -13,6 +13,8 @@ import android.os.Handler;
 import android.os.Looper;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.Surface;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
@@ -20,6 +22,7 @@ import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.io.File;
 import java.io.FileInputStream;
 import java.util.Properties;
@@ -45,6 +48,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
     private boolean started = false;
     private File dataDir;
     private TouchControllerView overlay;
+    private UniversalGamepadManager gamepadManager;
     private ShaderLoadingView shaderLoadingView;
     private TextView controlsPill;
     private ControlsEditorHelper editorHelper;
@@ -53,6 +57,90 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
     private long phase5SinceMs = -1L;
     private boolean revealedGameUi = false;
     private long lastLayoutMtime = 0L;
+
+    // On-screen controls & universal external gamepad state
+    private boolean onScreenEnabled = true;
+    private boolean autoHideOnGamepad = true;
+    private boolean swapAbxy = false;
+    private boolean autoHiddenByGamepad = false;
+    private boolean consumingWakeGesture = false;
+
+    // Merged input router state (touch overlay + all physical gamepads -> delta-only JNI)
+    private final Object inputLock = new Object();
+    private int touchButtons = 0;
+    private float touchTrigL = 0f, touchTrigR = 0f;
+    private float touchLx = 0f, touchLy = 0f, touchRx = 0f, touchRy = 0f;
+    private int padButtons = 0;
+    private float padTrigL = 0f, padTrigR = 0f;
+    private float padLx = 0f, padLy = 0f, padRx = 0f, padRy = 0f;
+    private int sentButtons = 0;
+    private float sentTrigL = 0f, sentTrigR = 0f;
+    private float sentLx = 0f, sentLy = 0f, sentRx = 0f, sentRy = 0f;
+
+    private void syncMergedInputsLocked() {
+        int nextButtons = touchButtons | padButtons;
+        int changed = nextButtons ^ sentButtons;
+        if (changed != 0) {
+            for (int bit = 0; bit < 16; bit++) {
+                int bm = 1 << bit;
+                if ((changed & bm) != 0) {
+                    nativeButton(bm, (nextButtons & bm) != 0);
+                }
+            }
+            sentButtons = nextButtons;
+        }
+        float nextLt = Math.max(touchTrigL, padTrigL);
+        if (Math.abs(nextLt - sentTrigL) > 0.004f || (nextLt == 0f && sentTrigL != 0f) || (nextLt == 1f && sentTrigL != 1f)) {
+            sentTrigL = nextLt;
+            nativeTrigger(0, nextLt);
+        }
+        float nextRt = Math.max(touchTrigR, padTrigR);
+        if (Math.abs(nextRt - sentTrigR) > 0.004f || (nextRt == 0f && sentTrigR != 0f) || (nextRt == 1f && sentTrigR != 1f)) {
+            sentTrigR = nextRt;
+            nativeTrigger(1, nextRt);
+        }
+        boolean padLActive = (padLx != 0f || padLy != 0f);
+        float nextLx = padLActive ? padLx : touchLx;
+        float nextLy = padLActive ? padLy : touchLy;
+        if (Math.abs(nextLx - sentLx) > 0.002f || Math.abs(nextLy - sentLy) > 0.002f
+                || (nextLx == 0f && sentLx != 0f) || (nextLy == 0f && sentLy != 0f)) {
+            sentLx = nextLx;
+            sentLy = nextLy;
+            nativeStick(0, nextLx, nextLy);
+        }
+        boolean padRActive = (padRx != 0f || padRy != 0f);
+        float nextRx = padRActive ? padRx : touchRx;
+        float nextRy = padRActive ? padRy : touchRy;
+        if (Math.abs(nextRx - sentRx) > 0.002f || Math.abs(nextRy - sentRy) > 0.002f
+                || (nextRx == 0f && sentRx != 0f) || (nextRy == 0f && sentRy != 0f)) {
+            sentRx = nextRx;
+            sentRy = nextRy;
+            nativeStick(1, nextRx, nextRy);
+        }
+    }
+
+    private void updateTouchVisibility() {
+        boolean showTouch = revealedGameUi && onScreenEnabled && !autoHiddenByGamepad;
+        boolean editing = overlay != null && overlay.isEditMode();
+        if (overlay != null) {
+            overlay.setVisibility((showTouch || editing) ? View.VISIBLE : View.GONE);
+        }
+        if (controlsPill != null) {
+            controlsPill.setVisibility((showTouch && !editing) ? View.VISIBLE : View.GONE);
+        }
+    }
+
+    private void loadControllerPrefs(Properties props) {
+        onScreenEnabled = !"false".equalsIgnoreCase(props.getProperty("on_screen_controls", "true"));
+        autoHideOnGamepad = !"false".equalsIgnoreCase(props.getProperty("gamepad_auto_hide_touch", "true"));
+        swapAbxy = "true".equalsIgnoreCase(props.getProperty("gamepad_swap_abxy", "false"));
+        if (!onScreenEnabled || !autoHideOnGamepad) {
+            autoHiddenByGamepad = false;
+        }
+        if (gamepadManager != null) {
+            gamepadManager.setSwapABXY(swapAbxy);
+        }
+    }
 
     private final Runnable fpsUpdater = new Runnable() {
         @Override
@@ -118,6 +206,8 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         } catch (Exception ignored) {}
         Ue3ConfigPatcher.apply(dataDir, Ue3ConfigPatcher.fromProperties(props));
 
+        loadControllerPrefs(props);
+
         FrameLayout frame = new FrameLayout(this);
         frame.setBackgroundColor(WolverineTheme.BG_OBSIDIAN);
 
@@ -127,10 +217,62 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         frame.addView(sv);
 
         overlay = new TouchControllerView(this, new TouchControllerView.InputSink() {
-            @Override public void onButton(int mask, boolean down) { nativeButton(mask, down); }
-            @Override public void onStick(int stick, float x, float y) { nativeStick(stick, x, y); }
-            @Override public void onTrigger(int trigger, float value) { nativeTrigger(trigger, value); }
+            @Override public void onButton(int mask, boolean down) {
+                synchronized (inputLock) {
+                    if (down) touchButtons |= mask;
+                    else touchButtons &= ~mask;
+                    syncMergedInputsLocked();
+                }
+            }
+            @Override public void onStick(int stick, float x, float y) {
+                synchronized (inputLock) {
+                    if (stick == 0) { touchLx = x; touchLy = y; }
+                    else { touchRx = x; touchRy = y; }
+                    syncMergedInputsLocked();
+                }
+            }
+            @Override public void onTrigger(int trigger, float value) {
+                synchronized (inputLock) {
+                    if (trigger == 0) touchTrigL = value;
+                    else touchTrigR = value;
+                    syncMergedInputsLocked();
+                }
+            }
         });
+
+        gamepadManager = new UniversalGamepadManager(this, new UniversalGamepadManager.Sink() {
+            @Override
+            public void onState(int buttons, float lt, float rt, float lx, float ly, float rx, float ry) {
+                synchronized (inputLock) {
+                    padButtons = buttons;
+                    padTrigL = lt;
+                    padTrigR = rt;
+                    padLx = lx;
+                    padLy = ly;
+                    padRx = rx;
+                    padRy = ry;
+                    syncMergedInputsLocked();
+                }
+            }
+
+            @Override
+            public void onGamepadActivity() {
+                if (revealedGameUi && onScreenEnabled && autoHideOnGamepad
+                        && !autoHiddenByGamepad && (overlay == null || !overlay.isEditMode())) {
+                    autoHiddenByGamepad = true;
+                    if (overlay != null) overlay.releaseAllInputs();
+                    updateTouchVisibility();
+                }
+            }
+
+            @Override
+            public void onDeviceListChanged(String summaryName, String eventToast) {
+                if (eventToast != null && revealedGameUi && !isFinishing()) {
+                    runOnUiThread(() -> Toast.makeText(GameActivity.this, eventToast, Toast.LENGTH_SHORT).show());
+                }
+            }
+        });
+        gamepadManager.setSwapABXY(swapAbxy);
 
         String camMode = props.getProperty("touch_camera_mode", "swipe_look");
         float camSens = 2.20f;
@@ -143,7 +285,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         File layoutFile = new File(dataDir, "controls_layout.json");
         if (layoutFile.exists()) lastLayoutMtime = layoutFile.lastModified();
         overlay.loadLayout(layoutFile);
-        overlay.setVisibility(View.INVISIBLE);
+        overlay.setVisibility(View.GONE);
         frame.addView(overlay);
 
         // Top-left Weapon-X Controls customize pill
@@ -172,9 +314,7 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
         frame.addView(controlsPill, clp);
 
         editorHelper = new ControlsEditorHelper(this, overlay, layoutFile, saved -> {
-            if (controlsPill != null && revealedGameUi) {
-                controlsPill.setVisibility(View.VISIBLE);
-            }
+            updateTouchVisibility();
             if (fpsOverlay != null && revealedGameUi) {
                 fpsOverlay.setVisibility(View.VISIBLE);
             }
@@ -227,12 +367,49 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
     private void revealGameHud() {
         if (revealedGameUi) return;
         revealedGameUi = true;
-        if (overlay != null) overlay.setVisibility(View.VISIBLE);
-        if (controlsPill != null) controlsPill.setVisibility(View.VISIBLE);
+        updateTouchVisibility();
         if (fpsOverlay != null) fpsOverlay.setVisibility(View.VISIBLE);
         if (shaderLoadingView != null && !shaderLoadingView.isFadingOut()) {
             shaderLoadingView.fadeOutAndHide(null);
         }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent ev) {
+        if (revealedGameUi && onScreenEnabled && autoHiddenByGamepad
+                && (overlay == null || !overlay.isEditMode())) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_DOWN) {
+                autoHiddenByGamepad = false;
+                consumingWakeGesture = true;
+                updateTouchVisibility();
+                return true;
+            }
+        }
+        if (consumingWakeGesture) {
+            int action = ev.getActionMasked();
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                consumingWakeGesture = false;
+            }
+            return true;
+        }
+        return super.dispatchTouchEvent(ev);
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (gamepadManager != null && gamepadManager.handleKeyEvent(event)) {
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (gamepadManager != null && gamepadManager.handleMotionEvent(event)) {
+            return true;
+        }
+        return super.dispatchGenericMotionEvent(event);
     }
 
     @SuppressLint("NewApi")
@@ -301,31 +478,41 @@ public class GameActivity extends Activity implements SurfaceHolder.Callback {
                 View.SYSTEM_UI_FLAG_FULLSCREEN | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
                         | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY);
         try { nativeSetFocused(true); } catch (Throwable ignored) {}
-        if (overlay != null && !overlay.isEditMode() && dataDir != null) {
+        if (gamepadManager != null) gamepadManager.register();
+        if (dataDir != null) {
             Properties props = new Properties();
             try (FileInputStream fis = new FileInputStream(new File(dataDir, "settings.properties"))) {
                 props.load(fis);
             } catch (Exception ignored) {}
-            String camMode = props.getProperty("touch_camera_mode", "swipe_look");
-            float camSens = 2.20f;
-            try { camSens = Float.parseFloat(props.getProperty("touch_camera_sensitivity", "2.20")); } catch (Exception ignored) {}
-            boolean camInvY = "true".equalsIgnoreCase(props.getProperty("touch_camera_invert_y", "false"));
-            float ctrlOpacity = 0.80f;
-            try { ctrlOpacity = Float.parseFloat(props.getProperty("controls_opacity", "0.80")); } catch (Exception ignored) {}
-            overlay.configureCamera(camMode, camSens, camInvY);
-            overlay.setControlsOpacity(ctrlOpacity);
-            File layoutFile = new File(dataDir, "controls_layout.json");
-            if (layoutFile.exists() && layoutFile.lastModified() != lastLayoutMtime) {
-                lastLayoutMtime = layoutFile.lastModified();
-                overlay.loadLayout(layoutFile);
+            loadControllerPrefs(props);
+            if (overlay != null && !overlay.isEditMode()) {
+                String camMode = props.getProperty("touch_camera_mode", "swipe_look");
+                float camSens = 2.20f;
+                try { camSens = Float.parseFloat(props.getProperty("touch_camera_sensitivity", "2.20")); } catch (Exception ignored) {}
+                boolean camInvY = "true".equalsIgnoreCase(props.getProperty("touch_camera_invert_y", "false"));
+                float ctrlOpacity = 0.80f;
+                try { ctrlOpacity = Float.parseFloat(props.getProperty("controls_opacity", "0.80")); } catch (Exception ignored) {}
+                overlay.configureCamera(camMode, camSens, camInvY);
+                overlay.setControlsOpacity(ctrlOpacity);
+                File layoutFile = new File(dataDir, "controls_layout.json");
+                if (layoutFile.exists() && layoutFile.lastModified() != lastLayoutMtime) {
+                    lastLayoutMtime = layoutFile.lastModified();
+                    overlay.loadLayout(layoutFile);
+                }
             }
+            updateTouchVisibility();
         }
     }
 
     @Override
     protected void onPause() {
         super.onPause();
+        consumingWakeGesture = false;
         if (overlay != null) overlay.releaseAllInputs();
+        if (gamepadManager != null) {
+            gamepadManager.resetAll();
+            gamepadManager.unregister();
+        }
         try { nativeSetFocused(false); } catch (Throwable ignored) {}
     }
 
